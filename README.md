@@ -14,7 +14,8 @@ No install, no account access, no keys shared. You run it yourself, inside your 
 | CRITICAL / HIGH | Insert policy checks nothing (`WITH CHECK (true)`) | A user can insert rows carrying another user's id. CRITICAL when the policy has no `TO` clause, because then signed-out visitors can do it too. |
 | HIGH | RLS on, zero policies | PostgreSQL denies everything: reads return nothing and inserts fail with 42501. |
 | HIGH / MEDIUM | Any row open to UPDATE or DELETE (`USING (true)`) | HIGH when other users' rows are also readable, because a filtered UPDATE or DELETE only reaches rows the user can read. |
-| HIGH | View skips RLS | A view runs with its creator's rights unless `security_invoker` is on, so it can return rows RLS would hide. |
+| HIGH | View skips RLS | A view runs with its creator's rights unless `security_invoker` is on. With no filter by the signed-in user, it returns rows RLS would hide. |
+| HIGH | View writes skip RLS | A view that filters by the signed-in user is safe to read, but if it can be written through, the writes skip RLS: a user can insert rows as someone else or move their own rows to another user. |
 | MEDIUM | Update policy checks nothing | A user can write any values into rows they may update. On a readable table they can hand a row to someone else. |
 | MEDIUM | Readable by everyone | Fine for genuinely public data, a leak for private data. |
 | INFO | Insert policy grants nothing | An INSERT policy with no `WITH CHECK` allows no inserts at all, a common cause of 42501. |
@@ -23,6 +24,7 @@ No install, no account access, no keys shared. You run it yourself, inside your 
 
 - **An UPDATE policy with `USING` and no `WITH CHECK`.** Many guides call this a hole. It is not: PostgreSQL reuses `USING` as the check ([CREATE POLICY](https://www.postgresql.org/docs/current/sql-createpolicy.html)), and the tests below prove a user still cannot hand their row to someone else.
 - **The anon role's default table grants.** Row level security still decides what gets through; the tests prove a signed-out insert is refused.
+- **A view that filters by the signed-in user and cannot be written through, or has a check option.** Reading through it is limited to the user's rows, and the tests prove it. The danger in such a view is writes, so it is reported only when writes are possible.
 
 ## Sample output
 
@@ -35,6 +37,7 @@ CRITICAL | public.insert_check_true_public      | Insert policy checks nothing
 HIGH     | public.insert_check_true             | Insert policy checks nothing
 HIGH     | public.no_policies                   | RLS on, zero policies
 HIGH     | public.delete_using_true_public_read | Any row open to DELETE
+HIGH     | public.notes_mine                    | View writes skip RLS
 HIGH     | public.notes_view                    | View skips RLS
 MEDIUM   | public.update_check_true             | Update policy checks nothing
 INFO     | public.insert_no_check               | Insert policy grants nothing
@@ -45,7 +48,7 @@ INFO     | public.insert_no_check               | Insert policy grants nothing
 [`tests/test_rls_audit.py`](tests/test_rls_audit.py) builds a Supabase-shaped database in a throwaway PostgreSQL (the `anon`, `authenticated` and `service_role` roles, an `auth.uid()` that reads the JWT subject, and Supabase's default grants), then:
 
 - runs the audit against tables whose policies are **known safe**, which must produce no finding, and **known dangerous**, which must produce exactly the right one;
-- **proves each finding's claim by acting as a signed-in user**, for example that an insert policy whose check is `true` really lets user A write a row as user B, and that a view without `security_invoker` really shows A a row RLS hides;
+- **proves each finding's claim by acting as a signed-in user**, for example that an insert policy whose check is `true` really lets user A write a row as user B, that a view without `security_invoker` really shows A a row RLS hides, and that a view which filters by the signed-in user still lets A write a row as B;
 - checks that the audit runs inside a read-only transaction and that every fix it prints actually executes.
 
 ```

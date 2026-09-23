@@ -24,7 +24,8 @@ Each row is `severity | object | check | finding | fix`, worst first. Walk the u
 | Insert policy checks nothing (CRITICAL / HIGH) | The check is `true`, so a user can insert rows carrying another user's id. CRITICAL when signed-out visitors can too. |
 | RLS on, zero policies (HIGH) | Everything is refused: reads come back empty and inserts fail with 42501. |
 | Any row open to UPDATE or DELETE (HIGH / MEDIUM) | The condition is `true`; how far it reaches depends on what the SELECT policy lets the user read. |
-| View skips RLS (HIGH) | The view runs with its creator's rights; fix with `security_invoker = on`. |
+| View skips RLS (HIGH) | The view runs with its creator's rights and does not filter by the user, so it returns rows RLS hides. Fix with `security_invoker = on`. |
+| View writes skip RLS (HIGH) | The view filters reads by the user, but writes through it skip RLS: a user can insert rows as someone else. Fix with `security_invoker = on`, or `check_option = local`. |
 | Update policy checks nothing (MEDIUM) | Any values can be written into rows the user may update. |
 | Readable by everyone (MEDIUM) | Fine only if the data is genuinely public. |
 | Insert policy grants nothing (INFO) | No `WITH CHECK`, so no inserts are allowed at all. |
@@ -38,6 +39,7 @@ These are tested on a real PostgreSQL, and they are the ones people most often g
 - A filtered UPDATE or DELETE only reaches rows the user can read, so an always-true UPDATE or DELETE condition is as dangerous as the SELECT policy is wide.
 - The anon role's default table grants do not bypass RLS; policies still decide.
 - Inserting and asking for the row back (`.insert().select()`) also needs a SELECT policy the new row passes.
+- A view that filters by the signed-in user is safe to read, but if it runs with its creator's rights and can be written through, writes skip RLS.
 
 ## Fixing
 

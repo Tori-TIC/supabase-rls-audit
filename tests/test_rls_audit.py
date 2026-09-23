@@ -166,8 +166,17 @@ alter table public.notes enable row level security;
 create policy r on public.notes for select to authenticated using ({OWN});
 create view public.notes_view as select * from public.notes;
 create view public.notes_view_safe with (security_invoker = on) as select * from public.notes;
+create view public.notes_mine as select * from public.notes where user_id = (select auth.uid());
+create view public.notes_mine_checked as select * from public.notes where user_id = (select auth.uid()) with local check option;
+create view public.notes_mine_readonly as select n.* from public.notes n cross join (select 1 as one) x where n.user_id = (select auth.uid());
+create view public.notes_mine_revoked as select * from public.notes where user_id = (select auth.uid());
+revoke insert, update, delete on public.notes_mine_revoked from anon, authenticated;
 """
-VIEW_EXPECT = {"notes": set(), "notes_view": {("HIGH", "View skips RLS")}, "notes_view_safe": set()}
+# A view that filters by the signed-in user is safe to READ. Whether it is a hole depends on whether
+# the API roles can WRITE through it with no check option: only notes_mine can.
+VIEW_EXPECT = {"notes": set(), "notes_view": {("HIGH", "View skips RLS")}, "notes_view_safe": set(),
+               "notes_mine": {("HIGH", "View writes skip RLS")}, "notes_mine_checked": set(),
+               "notes_mine_readonly": set(), "notes_mine_revoked": set()}
 
 
 def build(pg: Pg) -> None:
@@ -350,6 +359,33 @@ def check_behaviour(pg: Pg, r: Result) -> None:
     out, err = as_user(pg, A, "select count(*) from public.notes_view_safe;")
     r.want("the same view with security_invoker = on: A sees only A's note (1)", out == "1",
            f"out={out.strip()!r} err={err.strip()[:200]}")
+
+    # A view that FILTERS by the signed-in user: safe to read, a hole to write (v1.2). Every write is
+    # judged by reading the table back as its owner, never by the absence of an error.
+    def owner_count(where: str) -> str:
+        o, _ = pg.run(f"\\pset tuples_only on\nselect count(*) from public.notes where {where};")
+        return o.strip()
+
+    out, err = as_user(pg, A, "select count(*) from public.notes_mine;")
+    r.want("a view that filters by auth.uid() is safe to READ: A sees only A's note (1)", out == "1",
+           f"out={out.strip()!r} err={err.strip()[:200]}")
+    as_user(pg, A, f"insert into public.notes_mine (user_id, body) values ('{B}', 'planted as B');")
+    r.want("but writes through it skip RLS: A inserts a row carrying B's id",
+           owner_count(f"body = 'planted as B' and user_id = '{B}'") == "1", "no planted row")
+    as_user(pg, A, f"update public.notes_mine set user_id = '{B}' where body = 'note of A';")
+    r.want("and A moves A's own row over to B",
+           owner_count(f"body = 'note of A' and user_id = '{B}'") == "1", "row not moved")
+    pg.run(f"delete from public.notes where body = 'planted as B';\n"
+           f"update public.notes set user_id = '{A}' where body = 'note of A';")
+    _, err = as_user(pg, A, f"insert into public.notes_mine_checked (user_id, body) values ('{B}', 'x');")
+    r.want("the same view WITH LOCAL CHECK OPTION refuses the write (44000)",
+           "44000" in err and owner_count("body = 'x'") == "0", err.strip()[:200])
+    o, err = pg.run(f"begin;\nalter view public.notes_mine set (security_invoker = on);\n"
+                    f"set local role authenticated;\n"
+                    f"select set_config('request.jwt.claim.sub', '{A}', true);\n"
+                    f"insert into public.notes_mine (user_id, body) values ('{B}', 'after the fix');\nrollback;")
+    r.want("the printed fix closes it: with security_invoker on, the same write is refused (42501)",
+           "42501" in err and owner_count("body = 'after the fix'") == "0", err.strip()[:200])
 
 
 RECURSION = f"""

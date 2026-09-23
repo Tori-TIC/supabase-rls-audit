@@ -11,7 +11,7 @@
       "source": "./",
       "strict": false,
       "description": "Audit a Supabase project's row level security with one read-only SQL file. Every check is tested against a real PostgreSQL.",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "author": {
         "name": "TIC Association",
         "url": "https://ticassociation.com"

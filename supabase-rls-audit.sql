@@ -1,5 +1,5 @@
 -- ============================================================================
---  Supabase RLS Security Auditor  v1.1
+--  Supabase RLS Security Auditor  v1.2
 --  by TIC Association  ·  https://ticassociation.com/supabase-rls-audit
 -- ----------------------------------------------------------------------------
 --  WHAT THIS DOES
@@ -22,6 +22,14 @@
 --
 --  Nothing returned = no findings for the patterns below. That is good, and
 --  it is not a full penetration test.
+--
+--  v1.2 (2026-09-24). A view that filters its rows by the signed-in user is
+--  safe to READ, but if it runs with its creator's rights and can be written
+--  through, writes skip RLS: tested, a signed-in user inserted a row as
+--  another user and moved their own row to another user. v1.2 reports that
+--  as "View writes skip RLS" instead of calling the view a read leak, and no
+--  longer reports a filtered view that cannot be written through or that has
+--  a check option.
 --
 --  v1.1 (2026-09-24). Every check is now tested against a real PostgreSQL,
 --  with policies known to be safe (must produce nothing) and known to be
@@ -129,19 +137,49 @@ findings as (
   union all
 
   -- 5) HIGH: a view that runs with its creator's rights, not the reader's.
-  --    Proven: through such a view a user read rows RLS hid from them.
+  --    Two different holes, both proven:
+  --    - a view with no filter by the signed-in user returns rows RLS hid;
+  --    - a view that DOES filter by the signed-in user is safe to read, but if
+  --      the API roles can write through it, the writes skip RLS: a user
+  --      inserted a row as another user and moved their own row to another
+  --      user. A check option or security_invoker refuses both.
+  --    A filtered view that cannot be written through, or that has a check
+  --    option, is not reported.
   select 5, 'HIGH',
-         format('%I.%I', n.nspname, c.relname),
-         'View skips RLS',
-         'This view runs with the rights of the role that created it, not the user who queries it, so it can return rows that the row level security on its tables would hide from that user.',
-         format('alter view %I.%I set (security_invoker = on);', n.nspname, c.relname)
-  from pg_class c
-  join pg_namespace n on n.oid = c.relnamespace
-  where n.nspname = 'public'
-    and c.relkind = 'v'
-    and not exists (select 1 from unnest(coalesce(c.reloptions, '{}'::text[])) o
-                    where lower(o) in ('security_invoker=true', 'security_invoker=on',
-                                       'security_invoker=1', 'security_invoker=yes'))
+         format('%I.%I', v.nspname, v.relname),
+         case when v.filters_by_user then 'View writes skip RLS' else 'View skips RLS' end,
+         case when v.filters_by_user
+              then 'This view filters its rows by the signed-in user, so reading through it is limited to their rows. But it runs with the rights of the role that created it, and it can be written through, so those writes skip row level security: a signed-in user can insert rows carrying another user''s id, or move one of their own rows to another user.'
+              else 'This view runs with the rights of the role that created it, not the user who queries it, and nothing in it filters by the signed-in user, so it can return rows that the row level security on its tables would hide from that user.'
+                   || case when v.writable then ' It can also be written through, and those writes skip row level security too.' else '' end
+         end,
+         case when v.filters_by_user
+              then format('alter view %I.%I set (security_invoker = on);%s-- or keep the view''s rights and refuse rows outside its filter: alter view %I.%I set (check_option = local);',
+                          v.nspname, v.relname, chr(10), v.nspname, v.relname)
+              else format('alter view %I.%I set (security_invoker = on);', v.nspname, v.relname)
+         end
+  from (
+    select n.nspname, c.relname,
+           -- "filters by the signed-in user": its WHERE clause mentions auth.uid() or auth.jwt()
+           coalesce(pg_get_viewdef(c.oid) ~* '\mwhere\M.*\mauth\.(uid|jwt)\s*\(', false) as filters_by_user,
+           -- the API roles can write through it: auto-updatable and granted INSERT or UPDATE
+           ((pg_relation_is_updatable(c.oid::regclass, false) & 12) <> 0
+             and coalesce(has_table_privilege((select oid from pg_roles where rolname = 'authenticated'), c.oid, 'INSERT')
+                       or has_table_privilege((select oid from pg_roles where rolname = 'authenticated'), c.oid, 'UPDATE')
+                       or has_table_privilege((select oid from pg_roles where rolname = 'anon'), c.oid, 'INSERT')
+                       or has_table_privilege((select oid from pg_roles where rolname = 'anon'), c.oid, 'UPDATE'), false)) as writable,
+           exists (select 1 from unnest(coalesce(c.reloptions, '{}'::text[])) o
+                   where lower(o) like 'check_option=%') as has_check_option
+    from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public'
+      and c.relkind = 'v'
+      and not exists (select 1 from unnest(coalesce(c.reloptions, '{}'::text[])) o
+                      where lower(o) in ('security_invoker=true', 'security_invoker=on',
+                                         'security_invoker=1', 'security_invoker=yes'))
+  ) v
+  where not v.filters_by_user
+     or (v.writable and not v.has_check_option)
 
   union all
 

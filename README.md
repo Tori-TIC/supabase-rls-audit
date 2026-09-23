@@ -57,7 +57,16 @@ python tests/test_rls_audit.py
 
 ## Use it from an AI coding agent
 
-[`skills/supabase-rls-audit/SKILL.md`](skills/supabase-rls-audit/SKILL.md) is an agent skill: drop the folder into your agent's skills directory (for Claude Code, `.claude/skills/`) and the agent runs the audit with you and explains each finding in the context of your app.
+[`skills/supabase-rls-audit/SKILL.md`](skills/supabase-rls-audit/SKILL.md) is an agent skill: the agent runs the audit with you and explains each finding in the context of your app.
+
+In Claude Code, install it as a plugin:
+
+```
+/plugin marketplace add Tori-TIC/supabase-rls-audit
+/plugin install supabase-rls-audit@supabase-rls-audit
+```
+
+For any other agent, copy the `skills/supabase-rls-audit` folder into its skills directory.
 
 ## Seeing an error right now?
 

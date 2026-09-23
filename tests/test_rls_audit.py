@@ -263,6 +263,20 @@ def check_audit(pg: Pg, rows: list[dict], r: Result) -> None:
 def check_behaviour(pg: Pg, r: Result) -> None:
     print("what PostgreSQL actually allows, acting as a signed-in user:")
 
+    # Every fixture table starts with exactly one row, owned by A.
+    out, err = as_user(pg, None, "select count(*) from public.rls_off;", role="anon")
+    r.want("RLS disabled: a signed-out visitor reads A's row", out == "1" and "ERROR" not in err,
+           f"out={out!r} err={err.strip()[:200]}")
+    out, err = as_user(pg, None, "insert into public.rls_off (user_id, body) values (null, 'x');", role="anon")
+    r.want("RLS disabled: a signed-out visitor writes a row", "ERROR" not in err, err.strip()[:300])
+    out, err = as_user(pg, B, f"select count(*) from public.select_using_true where user_id = '{A}';")
+    r.want("readable by everyone: B reads A's row", out == "1" and "ERROR" not in err,
+           f"out={out!r} err={err.strip()[:200]}")
+    out, err = as_user(pg, None, f"select count(*) from public.select_using_true where user_id = '{A}';",
+                       role="anon")
+    r.want("readable by everyone: so does a signed-out visitor", out == "1" and "ERROR" not in err,
+           f"out={out!r} err={err.strip()[:200]}")
+
     out, err = as_user(pg, A, f"update public.update_using_only set user_id = '{B}' where user_id = '{A}';")
     r.want("UPDATE policy with USING and no WITH CHECK: A cannot hand a row to B (USING is reused as the check)",
            "42501" in err and "new row violates row-level security policy" in err, err.strip()[:300])

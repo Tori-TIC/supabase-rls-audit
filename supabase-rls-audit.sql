@@ -78,7 +78,7 @@ findings as (
          'RLS disabled' as check_name,
          case when t.api_closed
               then 'Row Level Security is OFF on this table, but right now neither the anon nor the authenticated role holds any privilege on it, so the API is refused with 42501 permission denied for table. The moment someone grants them access, for example to make that error go away, anyone holding your public key can read and write every row. Turn RLS on and write policies before granting.'
-              else 'Row Level Security is OFF on this table. Supabase gives its API roles access to tables in the public schema by default, so without RLS anyone holding your public (anon or publishable) key can read and write every row. This is the most common way AI-built apps leak data.'
+              else 'Row Level Security is OFF on this table and your API roles (anon or authenticated) hold privileges on it, so nothing filters their requests: whatever those privileges allow, they can do to every row, for anyone holding your public (anon or publishable) key or signed in. This is the most common way AI-built apps leak data.'
          end as finding,
          format('alter table %I.%I enable row level security;%s-- then add policies for what users may do: with RLS on and no policy, every request is refused.',
                 t.schemaname, t.tablename, chr(10)) as fix

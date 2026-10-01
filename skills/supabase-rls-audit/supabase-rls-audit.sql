@@ -1,5 +1,5 @@
 -- ============================================================================
---  Supabase RLS Security Auditor  v1.2
+--  Supabase RLS Security Auditor  v1.3
 --  by TIC Association  ·  https://ticassociation.com/supabase-rls-audit
 -- ----------------------------------------------------------------------------
 --  WHAT THIS DOES
@@ -22,6 +22,14 @@
 --
 --  Nothing returned = no findings for the patterns below. That is good, and
 --  it is not a full penetration test.
+--
+--  v1.3 (2026-10-01). Supabase stops granting new tables in the public
+--  schema to its API roles automatically. A table whose policies let a role
+--  in, but where that role holds no privilege, fails with 42501 "permission
+--  denied for table" before any policy runs. v1.3 reports it as "API role has
+--  no grant" with the GRANT that fixes it. And a table with RLS off that the
+--  API roles hold no privilege on is refused to them today (tested), so it
+--  is now MEDIUM, not CRITICAL: it opens the moment someone grants it.
 --
 --  v1.2 (2026-09-24). A view that filters its rows by the signed-in user is
 --  safe to READ, but if it runs with its creator's rights and can be written
@@ -61,14 +69,32 @@ with pol as (
 findings as (
 
   -- 1) CRITICAL: RLS is disabled on a public table.
-  select 1 as ord, 'CRITICAL' as severity,
-         format('%I.%I', schemaname, tablename) as object,
+  --    MEDIUM instead when neither anon nor authenticated holds any privilege
+  --    on it (proven: the API gets 42501 and reads nothing), because then the
+  --    table is closed today and opens the moment someone grants it.
+  select 1 as ord,
+         case when t.api_closed then 'MEDIUM' else 'CRITICAL' end as severity,
+         format('%I.%I', t.schemaname, t.tablename) as object,
          'RLS disabled' as check_name,
-         'Row Level Security is OFF on this table. Supabase gives its API roles access to tables in the public schema by default, so without RLS anyone holding your public (anon or publishable) key can read and write every row. This is the most common way AI-built apps leak data.' as finding,
+         case when t.api_closed
+              then 'Row Level Security is OFF on this table, but right now neither the anon nor the authenticated role holds any privilege on it, so the API is refused with 42501 permission denied for table. The moment someone grants them access, for example to make that error go away, anyone holding your public key can read and write every row. Turn RLS on and write policies before granting.'
+              else 'Row Level Security is OFF on this table. Supabase gives its API roles access to tables in the public schema by default, so without RLS anyone holding your public (anon or publishable) key can read and write every row. This is the most common way AI-built apps leak data.'
+         end as finding,
          format('alter table %I.%I enable row level security;%s-- then add policies for what users may do: with RLS on and no policy, every request is refused.',
-                schemaname, tablename, chr(10)) as fix
-  from pg_tables
-  where schemaname = 'public' and rowsecurity = false
+                t.schemaname, t.tablename, chr(10)) as fix
+  from (
+    select pt.schemaname, pt.tablename,
+           -- the API roles exist and neither can select, insert, update or delete
+           (exists (select 1 from pg_roles r where r.rolname in ('anon', 'authenticated'))
+            and not exists (select 1 from pg_roles r
+                            where r.rolname in ('anon', 'authenticated')
+                              and (has_any_column_privilege(r.oid, format('%I.%I', pt.schemaname, pt.tablename)::regclass, 'SELECT')
+                                or has_any_column_privilege(r.oid, format('%I.%I', pt.schemaname, pt.tablename)::regclass, 'INSERT')
+                                or has_any_column_privilege(r.oid, format('%I.%I', pt.schemaname, pt.tablename)::regclass, 'UPDATE')
+                                or has_table_privilege(r.oid, format('%I.%I', pt.schemaname, pt.tablename)::regclass, 'DELETE')))) as api_closed
+    from pg_tables pt
+    where pt.schemaname = 'public' and pt.rowsecurity = false
+  ) t
 
   union all
 
@@ -229,6 +255,45 @@ findings as (
   from pol
   where cmd = 'INSERT'
     and with_check is null
+
+  union all
+
+  -- 9) HIGH: a policy lets an API role in, but the role holds no privilege
+  --    for that command on the table. PostgreSQL checks privileges before
+  --    any policy, so the app gets 42501 "permission denied for table" and
+  --    the policies never run. Proven: refused before the printed grant,
+  --    working after it, with RLS still filtering rows. Supabase stops
+  --    granting new public tables to the API roles automatically, so tables
+  --    created after that change reaches a project start this way.
+  --    A policy names the role it is for: anon or authenticated explicitly,
+  --    or no TO clause (PUBLIC), which is checked for authenticated only. An
+  --    ALL policy needs SELECT. Tables with RLS off are left to check 1.
+  select 9, 'HIGH',
+         format('%I.%I', g.schemaname, g.tablename),
+         'API role has no grant',
+         format('Policies on this table let the %s role %s rows, but that role has no %s privilege on the table, so the app gets error 42501 permission denied for table %s and the policies never run. Supabase no longer grants new tables in the public schema to the API roles automatically, so a table created after that change starts this way.',
+                g.rolname,
+                string_agg(lower(g.priv), ', ' order by g.n),
+                string_agg(g.priv, ', ' order by g.n),
+                g.tablename),
+         format('grant %s on %I.%I to %I;%s-- row level security still decides which rows; grant only what the app needs.',
+                string_agg(lower(g.priv), ', ' order by g.n),
+                g.schemaname, g.tablename, g.rolname, chr(10))
+  from (
+    select distinct p.schemaname, p.tablename, r.rolname, need.priv, need.n
+    from pol p
+    join pg_tables t on t.schemaname = p.schemaname and t.tablename = p.tablename and t.rowsecurity
+    join pg_roles r on r.rolname in ('anon', 'authenticated')
+                   and (r.rolname = any(p.roles) or (r.rolname = 'authenticated' and 'public' = any(p.roles)))
+    cross join lateral (select case p.cmd when 'ALL' then 'SELECT' else p.cmd end as priv) c
+    cross join lateral (select c.priv,
+                               array_position(array['SELECT', 'INSERT', 'UPDATE', 'DELETE'], c.priv) as n) need
+    where not case need.priv
+                when 'DELETE' then has_table_privilege(r.oid, format('%I.%I', p.schemaname, p.tablename)::regclass, 'DELETE')
+                else has_any_column_privilege(r.oid, format('%I.%I', p.schemaname, p.tablename)::regclass, need.priv)
+              end
+  ) g
+  group by g.schemaname, g.tablename, g.rolname
 
 )
 

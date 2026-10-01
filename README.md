@@ -10,9 +10,10 @@ No install, no account access, no keys shared. You run it yourself, inside your 
 
 | Severity | Check | Why it matters |
 |---|---|---|
-| CRITICAL | RLS disabled on a public table | Supabase gives its API roles access to public tables by default, so without RLS anyone with your public key can read and write every row. |
+| CRITICAL / MEDIUM | RLS disabled on a public table | When the API roles hold grants on the table, anyone with your public key can read and write every row. MEDIUM when neither API role holds any privilege on it yet: closed today, open to everyone after the first grant. |
 | CRITICAL / HIGH | Insert policy checks nothing (`WITH CHECK (true)`) | A user can insert rows carrying another user's id. CRITICAL when the policy has no `TO` clause, because then signed-out visitors can do it too. |
 | HIGH | RLS on, zero policies | PostgreSQL denies everything: reads return nothing and inserts fail with 42501. |
+| HIGH | API role has no grant | A policy lets `anon` or `authenticated` in, but that role holds no privilege on the table, so the app gets 42501 permission denied for table and the policy never runs. Supabase no longer grants new public tables to the API roles automatically (new projects since May 30, 2026, existing projects from October 30, 2026). The fix is the GRANT. |
 | HIGH / MEDIUM | Any row open to UPDATE or DELETE (`USING (true)`) | HIGH when other users' rows are also readable, because a filtered UPDATE or DELETE only reaches rows the user can read. |
 | HIGH | View skips RLS | A view runs with its creator's rights unless `security_invoker` is on. With no filter by the signed-in user, it returns rows RLS would hide. |
 | HIGH | View writes skip RLS | A view that filters by the signed-in user is safe to read, but if it can be written through, the writes skip RLS: a user can insert rows as someone else or move their own rows to another user. |

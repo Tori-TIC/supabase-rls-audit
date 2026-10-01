@@ -124,6 +124,47 @@ FIXTURES: dict[str, tuple[str, set]] = {
                  f"create policy i on public.upsert_t for insert to authenticated with check ({OWN});\n"
                  f"create policy r on public.upsert_t for select to authenticated using ({OWN});",
                  set()),
+    # v1.3: a table created after Supabase stops granting new tables to the API roles. The
+    # policies are right, but authenticated holds no privilege, so the app gets 42501
+    # "permission denied for table" and the policies never run.
+    "grant_missing": ("enable\n"
+                      f"create policy r on public.grant_missing for select to authenticated using ({OWN});\n"
+                      f"create policy i on public.grant_missing for insert to authenticated with check ({OWN});\n"
+                      "revoke all on public.grant_missing from anon, authenticated;",
+                      {("HIGH", "API role has no grant")}),
+    # The same policies with the grants in place: nothing to report.
+    "grant_present": ("enable\n"
+                      f"create policy r on public.grant_present for select to authenticated using ({OWN});\n"
+                      f"create policy i on public.grant_present for insert to authenticated with check ({OWN});",
+                      set()),
+    # Only the privilege a policy needs counts: select granted, update policy present, no update grant.
+    "grant_partial": ("enable\n"
+                      f"create policy r on public.grant_partial for select to authenticated using ({OWN});\n"
+                      f"create policy u on public.grant_partial for update to authenticated using ({OWN});\n"
+                      "revoke all on public.grant_partial from anon, authenticated;\n"
+                      "grant select on public.grant_partial to authenticated;",
+                      {("HIGH", "API role has no grant")}),
+    # The new Supabase default done right: authenticated granted, anon not, policies for
+    # authenticated only (and a PUBLIC policy, which is checked for authenticated only).
+    "grant_auth_only": ("enable\n"
+                        f"create policy r on public.grant_auth_only for select to authenticated using ({OWN});\n"
+                        f"create policy i on public.grant_auth_only for insert with check ({OWN});\n"
+                        "revoke all on public.grant_auth_only from anon;",
+                        set()),
+    # A policy written for anon, with anon's privileges gone.
+    "grant_missing_anon": ("enable\n"
+                           "create policy r on public.grant_missing_anon for select to anon using (true);\n"
+                           "revoke all on public.grant_missing_anon from anon;",
+                           {("HIGH", "API role has no grant"), ("MEDIUM", "Readable by everyone")}),
+    # Column privileges count: select on some columns is still a select privilege.
+    "grant_columns": ("enable\n"
+                      f"create policy r on public.grant_columns for select to authenticated using ({OWN});\n"
+                      "revoke all on public.grant_columns from anon, authenticated;\n"
+                      "grant select (id, user_id, body) on public.grant_columns to authenticated;",
+                      set()),
+    # RLS off, but neither API role holds any privilege: closed today (proven), so MEDIUM, not CRITICAL.
+    "rls_off_no_grants": ("revoke all on public.rls_off_no_grants from anon, authenticated;",
+                          {("MEDIUM", "RLS disabled")}),
 }
 UPSERT_ID = "bbbbbbbb-0000-0000-0000-000000000001"
 
@@ -388,6 +429,90 @@ def check_behaviour(pg: Pg, r: Result) -> None:
            "42501" in err and owner_count("body = 'after the fix'") == "0", err.strip()[:200])
 
 
+GRANT_FIX_NOTE = "\n-- row level security still decides which rows; grant only what the app needs."
+
+
+def check_grant_finding(pg: Pg, rows: list[dict], r: Result) -> None:
+    """v1.3 'API role has no grant': the claim (42501 before, policies never run) and the printed fix, proven."""
+    print("API role has no grant (v1.3), acting as the API roles:")
+    by = {(row.get("object"), row.get("check")): row for row in rows}
+    row = by.get(("public.grant_missing", "API role has no grant"))
+    r.want("grant_missing: exactly one 'API role has no grant' row, for authenticated",
+           row is not None and sum(1 for k in by if k[0] == "public.grant_missing") == 1, str(row)[:200])
+    if row is None:
+        return
+    r.want("its fix is the GRANT for exactly what the policies need (select and insert)",
+           row["fix"].replace("\r\n", "\n") == "grant select, insert on public.grant_missing to authenticated;" + GRANT_FIX_NOTE, repr(row["fix"]))
+    r.want("its finding names the real error text", "42501 permission denied for table grant_missing" in row["finding"],
+           row["finding"][:200])
+
+    out, err = as_user(pg, A, "select body from public.grant_missing;")
+    r.want("before the fix: the owner's SELECT fails with 42501 'permission denied for table grant_missing', "
+           "although the select policy would let them read it",
+           "42501" in err and "permission denied for table grant_missing" in err and "row-level security" not in err,
+           (out + err).strip()[:300])
+    out, err = as_user(pg, A, f"insert into public.grant_missing (user_id, body) values ('{A}', 'x');")
+    r.want("before the fix: the owner's INSERT, which passes the insert policy, fails the same way",
+           "42501" in err and "permission denied for table grant_missing" in err, err.strip()[:300])
+
+    # Run the printed fix, then act as each user, then re-run the audit, all in one transaction that is
+    # rolled back so the fixtures stay as they were.
+    def after_fix(uid: str, sql: str) -> tuple[str, str]:
+        o, e = pg.run(f"\\pset tuples_only on\nbegin;\n{row['fix']}\nset local role authenticated;\n"
+                      f"select set_config('request.jwt.claim.sub', '{uid}', true);\n{sql}\nrollback;")
+        lines = [line.strip() for line in o.splitlines() if line.strip()]
+        return (lines[-1] if lines else ""), e
+
+    out, err = after_fix(A, "select body from public.grant_missing;")
+    r.want("after the printed fix: the owner reads their row", out == "a row of A" and "ERROR" not in err,
+           (out + err).strip()[:300])
+    out, err = after_fix(B, "select count(*) from public.grant_missing;")
+    r.want("after the printed fix: another user gets 0 rows and no error (RLS still filters)",
+           out == "0" and "ERROR" not in err, (out + err).strip()[:300])
+    out, err = after_fix(A, f"insert into public.grant_missing (user_id, body) values ('{A}', 'x') returning body;")
+    r.want("after the printed fix: the owner's insert succeeds", out == "x" and "ERROR" not in err, (out + err).strip()[:300])
+    out, err = after_fix(A, f"insert into public.grant_missing (user_id, body) values ('{B}', 'y');")
+    r.want("after the printed fix: a row that fails the insert policy gets the RLS message, not the grant one",
+           "new row violates row-level security policy" in err and "permission denied for table" not in err,
+           err.strip()[:300])
+    o, e = pg.run("begin;\n" + row["fix"] + "\n\\pset format csv\n" + AUDIT_SQL + "\nrollback;")
+    again = [x for x in csv.DictReader(io.StringIO(o[o.find("severity,"):]))
+             if x.get("object") == "public.grant_missing"]
+    r.want("after the printed fix the audit reports nothing for grant_missing", "ERROR" not in e and not again,
+           (str(again) + e)[:300])
+
+    out, err = as_user(pg, A, "select count(*) from public.grant_partial;")
+    r.want("grant_partial: SELECT works (granted)", out == "1" and "ERROR" not in err, (out + err).strip()[:200])
+    out, err = as_user(pg, A, "update public.grant_partial set body = 'z';")
+    r.want("grant_partial: UPDATE fails with 42501 'permission denied for table grant_partial'",
+           "permission denied for table grant_partial" in err, err.strip()[:300])
+    part = by.get(("public.grant_partial", "API role has no grant"))
+    r.want("grant_partial: the fix grants only the missing update",
+           part is not None and part["fix"].replace("\r\n", "\n") == "grant update on public.grant_partial to authenticated;" + GRANT_FIX_NOTE,
+           repr(part and part["fix"]))
+
+    out, err = as_user(pg, None, "select count(*) from public.grant_missing_anon;", role="anon")
+    r.want("grant_missing_anon: a signed-out read fails with 'permission denied for table grant_missing_anon'",
+           "permission denied for table grant_missing_anon" in err, err.strip()[:300])
+    out, err = as_user(pg, A, "select count(*) from public.grant_columns;")
+    r.want("grant_columns: column-level SELECT is enough, the read works (not reported, correctly)",
+           out == "1" and "ERROR" not in err, (out + err).strip()[:200])
+    out, err = as_user(pg, A, "select count(*) from public.grant_auth_only;")
+    r.want("grant_auth_only: the signed-in user reads (not reported, correctly)", out == "1" and "ERROR" not in err,
+           (out + err).strip()[:200])
+
+    # Check 1 assumes the default grants. Without them, RLS off is closed today and open after a grant.
+    for role in ("anon", "authenticated"):
+        out, err = as_user(pg, A if role == "authenticated" else None,
+                           "select count(*) from public.rls_off_no_grants;", role=role)
+        r.want(f"rls_off_no_grants: {role} is refused with 'permission denied for table' (RLS off is not a leak yet)",
+               "permission denied for table rls_off_no_grants" in err, (out + err).strip()[:300])
+    o, err = pg.run("\\pset tuples_only on\nbegin;\ngrant select on public.rls_off_no_grants to anon;\n"
+                    "set local role anon;\nselect body from public.rls_off_no_grants;\nrollback;")
+    r.want("rls_off_no_grants: one grant later, a signed-out visitor reads every row (why it is still MEDIUM)",
+           "a row of A" in o and "ERROR" not in err, (o + err).strip()[:300])
+
+
 RECURSION = f"""
 create table public.members (team_id uuid, user_id uuid);
 alter table public.members enable row level security;
@@ -556,6 +681,7 @@ def main(argv: list[str]) -> int:
         r = Result()
         check_audit(pg, rows, r)
         check_behaviour(pg, r)
+        check_grant_finding(pg, rows, r)
         check_recursion(pg, r)
         check_recipes(pg, r)
         if pages:

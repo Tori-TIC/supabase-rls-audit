@@ -1,0 +1,82 @@
+name: 'Supabase RLS Audit'
+description: 'Fail a pull request when its Supabase migrations leave row level security holes. Read-only, MIT.'
+author: 'Tori (TIC)'
+branding:
+  icon: 'shield'
+  color: 'green'
+
+inputs:
+  migrations-path:
+    description: 'Folder of Supabase migration .sql files, applied in file-name order to a throwaway PostgreSQL.'
+    required: false
+    default: 'supabase/migrations'
+  database-url:
+    description: 'Audit an existing database instead (for example a staging project). Use a read-only role and pass it as a secret. When set, migrations are not applied.'
+    required: false
+    default: ''
+  scratch-database-url:
+    description: 'An empty PostgreSQL database to apply the migrations in, instead of starting Docker (for example a workflow service container). Must be disposable: it is modified.'
+    required: false
+    default: ''
+  fail-on-severity:
+    description: 'Fail the step when a finding at this severity or worse exists: critical, high, medium, info or none.'
+    required: false
+    default: 'high'
+  default-grants:
+    description: 'Give the API roles the default table grants Supabase has historically given (true), or none (false). Only used when migrations are applied.'
+    required: false
+    default: 'true'
+  postgres-image:
+    description: 'Docker image for the throwaway PostgreSQL (needs PostgreSQL 15 or newer).'
+    required: false
+    default: 'postgres:16'
+  report-path:
+    description: 'Where to write the findings as CSV.'
+    required: false
+    default: 'rls-audit-report.csv'
+  show-fixes-link:
+    description: 'Add one line to the job summary pointing to the paid fix pack. Set to false to hide it.'
+    required: false
+    default: 'true'
+
+outputs:
+  findings:
+    description: 'Total number of findings.'
+    value: ${{ steps.audit.outputs.findings }}
+  critical:
+    description: 'Number of CRITICAL findings.'
+    value: ${{ steps.audit.outputs.critical }}
+  high:
+    description: 'Number of HIGH findings.'
+    value: ${{ steps.audit.outputs.high }}
+  medium:
+    description: 'Number of MEDIUM findings.'
+    value: ${{ steps.audit.outputs.medium }}
+  info:
+    description: 'Number of INFO findings.'
+    value: ${{ steps.audit.outputs.info }}
+  highest-severity:
+    description: 'Worst severity found: CRITICAL, HIGH, MEDIUM, INFO or NONE.'
+    value: ${{ steps.audit.outputs.highest-severity }}
+  migration-errors:
+    description: 'Number of migration statements that failed to apply (0 when auditing a database URL).'
+    value: ${{ steps.audit.outputs.migration-errors }}
+  report-path:
+    description: 'Path of the CSV report.'
+    value: ${{ steps.audit.outputs.report-path }}
+
+runs:
+  using: 'composite'
+  steps:
+    - id: audit
+      shell: bash
+      env:
+        INPUT_MIGRATIONS_PATH: ${{ inputs.migrations-path }}
+        INPUT_DATABASE_URL: ${{ inputs.database-url }}
+        INPUT_SCRATCH_DATABASE_URL: ${{ inputs.scratch-database-url }}
+        INPUT_FAIL_ON_SEVERITY: ${{ inputs.fail-on-severity }}
+        INPUT_DEFAULT_GRANTS: ${{ inputs.default-grants }}
+        INPUT_POSTGRES_IMAGE: ${{ inputs.postgres-image }}
+        INPUT_REPORT_PATH: ${{ inputs.report-path }}
+        INPUT_SHOW_FIXES_LINK: ${{ inputs.show-fixes-link }}
+      run: bash "$GITHUB_ACTION_PATH/action/run.sh"

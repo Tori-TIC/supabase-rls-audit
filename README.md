@@ -6,6 +6,42 @@ Paste [`supabase-rls-audit.sql`](supabase-rls-audit.sql) into your Supabase SQL 
 
 No install, no account access, no keys shared. You run it yourself, inside your own dashboard.
 
+## Run it on every pull request (GitHub Action)
+
+The same audit, as a check on your migrations. It starts a throwaway PostgreSQL in Docker, applies your `supabase/migrations/*.sql` in order, runs the audit, and fails the job when it finds something at or above the severity you choose. Findings show up as annotations on the migration file, in the job summary, and as a CSV.
+
+```yaml
+# .github/workflows/rls-audit.yml
+name: RLS audit
+on:
+  pull_request:
+    paths: ['supabase/migrations/**']
+jobs:
+  rls-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Tori-TIC/supabase-rls-audit@v1
+        with:
+          fail-on-severity: high
+```
+
+| Input | Default | What it does |
+|---|---|---|
+| `migrations-path` | `supabase/migrations` | Folder of `.sql` migrations, applied in file-name order. |
+| `fail-on-severity` | `high` | `critical`, `high`, `medium`, `info` or `none` (report only). |
+| `database-url` | | Audit an existing database instead (staging, say). Use a read-only role and a secret. Nothing is applied. |
+| `scratch-database-url` | | An empty, disposable PostgreSQL to use instead of starting Docker, for example a service container. |
+| `default-grants` | `true` | Give `anon`/`authenticated` the table grants Supabase has historically given, so "RLS disabled" is judged the way it is on an existing project. |
+
+Outputs: `findings`, `critical`, `high`, `medium`, `info`, `highest-severity`, `migration-errors`, `report-path`.
+
+What to know before relying on it:
+
+- It audits the migrations as plain PostgreSQL with a minimal stand-in for Supabase's `auth` and `storage` schemas. A statement that needs something plain PostgreSQL lacks (an extension such as `pg_cron`, say) is reported as a warning and counted in `migration-errors`; the audit then sees only what did get created.
+- Changes made in the dashboard and never written to a migration are not seen. Point `database-url` at the real database to cover them.
+- The audit is read-only and covers the patterns listed below. A clean run is not a security review.
+
 ## What it finds
 
 | Severity | Check | Why it matters |
@@ -56,6 +92,8 @@ INFO     | public.insert_no_check               | Insert policy grants nothing
 pip install pgserver
 python tests/test_rls_audit.py
 ```
+
+The Action's own script is tested too: `RLS_TEST_ADMIN_URL=postgresql://postgres@127.0.0.1:5432/postgres bash tests/test_action.sh` runs it against a risky and a clean migration fixture.
 
 [pgserver](https://github.com/orm011/pgserver) ships real PostgreSQL binaries and runs a private server in a temporary folder that is deleted afterwards. Windows wheels exist up to Python 3.12.
 

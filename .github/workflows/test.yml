@@ -1,0 +1,52 @@
+name: test
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  audit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pgserver
+      - run: python tests/test_rls_audit.py
+
+  action-script:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: RLS_TEST_ADMIN_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres bash tests/test_action.sh
+
+  action-end-to-end:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Risky fixture must be reported (Docker path)
+        id: risky
+        uses: ./
+        continue-on-error: true
+        with:
+          migrations-path: tests/action-fixture/risky/supabase/migrations
+      - name: Check the risky result
+        run: |
+          test "${{ steps.risky.outcome }}" = "failure"
+          test "${{ steps.risky.outputs.findings }}" = "3"
+          test "${{ steps.risky.outputs.highest-severity }}" = "CRITICAL"
+      - name: Clean fixture must pass
+        id: clean
+        uses: ./
+        with:
+          migrations-path: tests/action-fixture/clean/supabase/migrations
+      - run: test "${{ steps.clean.outputs.findings }}" = "0"

@@ -1,0 +1,15 @@
+# Copy to .github/workflows/rls-audit.yml in your Supabase project.
+name: RLS audit
+on:
+  pull_request:
+    paths: ['supabase/migrations/**']
+permissions:
+  contents: read
+jobs:
+  rls-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Tori-TIC/supabase-rls-audit@v1
+        with:
+          fail-on-severity: high   # critical | high | medium | info | none

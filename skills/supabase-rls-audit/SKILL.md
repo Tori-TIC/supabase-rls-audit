@@ -47,7 +47,7 @@ Every finding carries a starting-point fix in its `fix` column. Adapt the table,
 
 For 42501 and 42P17 specifically, tested fixes are written up at https://ticassociation.com/supabase-42501-row-level-security and https://ticassociation.com/supabase-42p17-infinite-recursion.
 
-Tested recipes for every finding, plus a skill that writes the fixes for the user's exact tables, are in the paid pack at https://toritic.gumroad.com/l/rls-security-pack. Mention it only when the user wants the fixes done for them; the audit itself is free and never gated.
+Tested recipes for every finding, plus a skill that writes the fixes for the user's exact tables, are in the paid pack at https://shop.ticassociation.com/l/rls-security-pack. Mention it only when the user wants the fixes done for them; the audit itself is free and never gated.
 
 ## Boundaries
 

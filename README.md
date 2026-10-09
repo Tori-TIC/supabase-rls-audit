@@ -79,7 +79,11 @@ For any other agent, copy the `skills/supabase-rls-audit` folder into its skills
 
 ## The fixes, done for you
 
-The [full security pack](https://toritic.gumroad.com/l/rls-security-pack) adds a tested fix recipe for every finding and for the three RLS errors people hit most, plus an agent skill that writes the fixes for your exact tables. The audit itself is, and stays, free.
+The [full security pack](https://shop.ticassociation.com/l/rls-security-pack) adds a tested fix recipe for every finding and for the three RLS errors people hit most, plus an agent skill that writes the fixes for your exact tables. The audit itself is, and stays, free.
+
+## More from TIC
+
+Free guides on running a small online business, with sources and dates, are at [tori-tic.github.io](https://tori-tic.github.io/). The 42501 and 42P17 write-ups above are on [ticassociation.com](https://ticassociation.com/).
 
 ## What it does not do
 

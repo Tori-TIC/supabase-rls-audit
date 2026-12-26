@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: Tori-TIC/supabase-rls-audit@v1
+      - uses: Tori-TIC/supabase-rls-audit@main
         with:
           fail-on-severity: high
 ```

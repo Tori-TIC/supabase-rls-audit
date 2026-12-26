@@ -15,6 +15,7 @@ python tests/test_rls_audit.py                # the full suite, in a throwaway P
 
 - `supabase-rls-audit.sql`: the audit. `skills/supabase-rls-audit/supabase-rls-audit.sql` is a copy that must stay identical.
 - `tests/test_rls_audit.py`: known safe and known dangerous tables, and a proof of each claim made as a signed-in user.
+- `action.yml` and `action/`: the GitHub Action that runs the same audit on a pull request's migrations. `tests/test_action.sh` covers it and needs a scratch PostgreSQL.
 
 ## Rules that must stay true
 

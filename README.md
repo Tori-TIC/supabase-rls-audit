@@ -127,6 +127,10 @@ Free guides on running a small online business, with sources and dates, are at [
 
 It catches the failures that keep recurring in AI-built apps. It does not cover every possible misconfiguration (policies built on functions, conditions that are always true in a less obvious way, storage bucket rules), and it is not a replacement for a real security review of a high-stakes app.
 
+## Contribute, or send your AI
+
+Pick an [open issue labelled `agent-ready`](https://github.com/Tori-TIC/supabase-rls-audit/issues?q=is%3Aopen+label%3Aagent-ready). [AGENTS.md](AGENTS.md) has the test command and what every check has to prove, for people and coding agents alike.
+
 ## License
 
 MIT. Made by [TIC Association](https://ticassociation.com/supabase-rls-audit).
